@@ -1,0 +1,26 @@
+{
+  "name": "@codeinkit/flows-hoa",
+  "version": "0.1.0-alpha.0",
+  "description": "Higher-Order Actions (retry, fallback, timeout, guard) for @codeinkit/flows v4",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsc",
+    "test": "jest",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "repository": { "type": "git", "url": "git+https://github.com/amitmtrn/flows-hoa.git" },
+  "homepage": "https://github.com/amitmtrn/flows-hoa",
+  "license": "MIT",
+  "author": "codinkit dev team <dev@codinkit.com>",
+  "peerDependencies": { "@codeinkit/flows": "^4.0.0-alpha.0" },
+  "devDependencies": {
+    "@codeinkit/flows": "file:vendor/codeinkit-flows-4.0.0-alpha.0.tgz",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^12.19.3",
+    "jest": "^30.0.0",
+    "ts-jest": "^29.4.0",
+    "typescript": "^4.9.5"
+  }
+}
