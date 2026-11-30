@@ -5,7 +5,7 @@ Higher-Order Actions (HOAs) for [@codeinkit/flows](https://github.com/CodeInKit/
 ## Install
 
 ```sh
-npm i @codeinkit/flows@next @codeinkit/flows-hoa@alpha
+npm i @codeinkit/flows@next @codeinkit/flows-hoa@next
 ```
 
 Core v4 is still in alpha and is published under the `next` tag. Since 0.2.0-alpha.0 the peer dependency range is `@codeinkit/flows` `^4.0.0-alpha.1` (the first core version with `ctx.signal` and `ctx.runId`). This package is alpha too.
@@ -98,6 +98,8 @@ controller.abort(); // e.g. the user left the page: the fetch stops and `run` re
 - The backoff sleep ends as soon as the signal aborts and rejects with the signal's reason.
 - A timeout of an inner `withTimeout` only aborts that attempt's child signal, so `withRetry(withTimeout(x))` still retries it. Every attempt gets a fresh child signal.
 
+> **Note:** `withRetry` and `withCompensation` only check the signal between attempts / steps (and `withRetry` aborts its backoff sleep). They do not interrupt an attempt or step that ignores the signal. To stop one mid-flight, wrap the step in `withTimeout` (which races the abort) or pass `ctx.signal` to `fetch`.
+
 Signals are typed structurally (`{ aborted, reason? }`, exported as `AbortSignalLike` with optional `addEventListener` / `removeEventListener`), the DOM lib is not needed. A signal without `addEventListener` is only polled: before the call in `withTimeout`, before each attempt and after each sleep in `withRetry`. When a signal has no `reason`, an `Error` named `AbortError` is thrown. On a runtime without a global `AbortController` there is no child signal: `withTimeout` passes `ctx` on unchanged and behaves as it did in 0.1.
 
 ## withIdempotency(action, options?)
@@ -148,6 +150,7 @@ Notes:
 - A stored result is replayed as it was returned, including `$$: { jump }` or `$$: { done }`.
 - When the action succeeded but storing the result fails, the store's error is thrown and the key stays claimed until its TTL (repeats get `IdempotencyInProgressError`). Releasing it could run the action twice.
 - The default `scope` is the action's name. Give an explicit `scope` when two different steps wrap the same action, or when the function is anonymous.
+- The default `scope` comes from the function's name, which a minifier can rename or make collide in browser bundles. Pass an explicit `scope` (for example the flow id) in client code and anywhere names may be mangled.
 - `key` and `fingerprint` receive the action's input itself. Do not change it there.
 
 ### With withRetry
