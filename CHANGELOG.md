@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0-alpha.1
+
+The idempotency errors can be answered by an HTTP layer as they are. Additive, no behaviour change in `withIdempotency`.
+
+### Added
+- `description` on `IdempotencyKeyRequiredError`, `IdempotencyConflictError` and `IdempotencyInProgressError`: a short client-safe text without the idempotency key, the scope or the stored result. `@codeinkit/http-trigger` uses it as the response body, so these errors now answer 400 / 422 / 409 with a real message instead of `Internal server error`.
+- `IdempotencyError`: the shared base class of the three errors, for `instanceof` checks.
+- `isIdempotencyError(e)`: type guard. Also matches by `code` + `status` + `description`, for when two copies of the package are installed.
+- `IdempotencyErrorCode` type.
+
+### Changed
+- `status`, `code`, `scope` and `key` of the idempotency errors are typed `readonly`, and `status` / `code` have literal types (for example `400` and `'EIDEMPOTENCY_KEY_REQUIRED'`). Values, `name`, `message` and `instanceof` are as in 0.2.0-alpha.0. TypeScript code that assigned to these fields no longer compiles.
+
 ## 0.2.0-alpha.0
 
 Cancellation, idempotency and compensation. Needs `@codeinkit/flows` `4.0.0-alpha.1` or newer.
