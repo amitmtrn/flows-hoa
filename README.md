@@ -136,11 +136,41 @@ What happens:
 - **Repeat while the first run is still going**: `IdempotencyInProgressError`.
 - **The action throws**: the key is deleted, so a retry runs the action again. The error is rethrown.
 
-| Error | `code` | `status` |
-| --- | --- | --- |
-| `IdempotencyKeyRequiredError` | `EIDEMPOTENCY_KEY_REQUIRED` | 400 |
-| `IdempotencyConflictError` | `EIDEMPOTENCY_CONFLICT` | 422 |
-| `IdempotencyInProgressError` | `EIDEMPOTENCY_IN_PROGRESS` | 409 |
+### Errors
+
+All three errors extend `IdempotencyError` (which extends `Error`) and carry plain, readonly fields:
+
+| Error | `status` | `code` | `description` |
+| --- | --- | --- | --- |
+| `IdempotencyKeyRequiredError` | 400 | `EIDEMPOTENCY_KEY_REQUIRED` | `An Idempotency-Key is required for this request.` |
+| `IdempotencyConflictError` | 422 | `EIDEMPOTENCY_CONFLICT` | `This Idempotency-Key was already used with a different request.` |
+| `IdempotencyInProgressError` | 409 | `EIDEMPOTENCY_IN_PROGRESS` | `A request with this Idempotency-Key is still in progress. Try again later.` |
+
+| Field | |
+| --- | --- |
+| `status` | The HTTP status that fits the error. |
+| `code` | Stable machine-readable code (type `IdempotencyErrorCode`). |
+| `description` | Short text that is safe to send to a client. It never holds the idempotency key, the scope or a stored result. |
+| `message` | For logs. It **does** hold the scope and the key, so do not send it to a client. |
+| `scope` | The scope of the `withIdempotency` that threw. |
+| `key` | The idempotency key (`IdempotencyConflictError` and `IdempotencyInProgressError` only). |
+
+**In `@codeinkit/http-trigger`**: a thrown error with a `status` is answered with that status and the body `err.response ?? err.description ?? 'Internal server error'`. So a flow that lets these errors through answers 400 / 422 / 409 with the `description` as the body, with no mapping of your own. This package does not depend on http-trigger, the fields are plain properties any HTTP layer can read.
+
+To tell them apart from other errors use `instanceof IdempotencyError` or the `isIdempotencyError(e)` type guard:
+
+```ts
+import { isIdempotencyError } from '@codeinkit/flows-hoa';
+
+try {
+  await flows.execute('checkout', input);
+} catch (e) {
+  if (isIdempotencyError(e)) return { status: e.status, body: { code: e.code, error: e.description } };
+  throw e;
+}
+```
+
+`isIdempotencyError` also accepts an `Error` that has one of the three codes with its matching `status` and a string `description`. That keeps it working when two copies of this package are installed, where `instanceof` fails.
 
 The fingerprint is a JSON text with sorted object keys, hashed with FNV-1a (32 bit, not cryptographic). Key order in the body does not matter, array order does.
 
