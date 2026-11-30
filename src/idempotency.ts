@@ -43,47 +43,105 @@ export interface IdempotencyOptions<D = any> {
 
 /* ---------- errors ---------- */
 
-export class IdempotencyKeyRequiredError extends Error {
-  code = 'EIDEMPOTENCY_KEY_REQUIRED';
-  status = 400;
-  scope: string;
+export type IdempotencyErrorCode = 'EIDEMPOTENCY_KEY_REQUIRED' | 'EIDEMPOTENCY_CONFLICT' | 'EIDEMPOTENCY_IN_PROGRESS';
+
+/**
+ * Base class of the errors `withIdempotency` throws. Every one carries plain `status`, `code` and
+ * `description` fields, so an HTTP layer can answer from them without knowing this package
+ * (`@codeinkit/http-trigger` answers `status` with `description` as the body).
+ *
+ * `description` is safe to show to a client: it never holds the idempotency key, the scope or a
+ * stored result. `message` is for logs and does hold the key and the scope.
+ */
+export class IdempotencyError extends Error {
+  /** HTTP status that fits the error: 400, 422 or 409 */
+  readonly status: number;
+  readonly code: IdempotencyErrorCode;
+  /** short, client-safe text. No key, no scope, no stored result */
+  readonly description: string;
+  readonly scope: string;
+
+  constructor(message: string, fields: { status: number; code: IdempotencyErrorCode; description: string; scope: string }) {
+    super(message);
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.name = 'IdempotencyError';
+    this.status = fields.status;
+    this.code = fields.code;
+    this.description = fields.description;
+    this.scope = fields.scope;
+  }
+}
+
+export class IdempotencyKeyRequiredError extends IdempotencyError {
+  declare readonly status: 400;
+  declare readonly code: 'EIDEMPOTENCY_KEY_REQUIRED';
 
   constructor(scope: string) {
-    super(`an idempotency key is required for ${scope}`);
-    Object.setPrototypeOf(this, IdempotencyKeyRequiredError.prototype);
+    super(`an idempotency key is required for ${scope}`, {
+      status: 400,
+      code: 'EIDEMPOTENCY_KEY_REQUIRED',
+      description: 'An Idempotency-Key is required for this request.',
+      scope,
+    });
     this.name = 'IdempotencyKeyRequiredError';
-    this.scope = scope;
   }
 }
 
-export class IdempotencyConflictError extends Error {
-  code = 'EIDEMPOTENCY_CONFLICT';
-  status = 422;
-  scope: string;
-  key: string;
+export class IdempotencyConflictError extends IdempotencyError {
+  declare readonly status: 422;
+  declare readonly code: 'EIDEMPOTENCY_CONFLICT';
+  readonly key: string;
 
   constructor(scope: string, key: string) {
-    super(`idempotency key "${key}" was already used for ${scope} with a different request`);
-    Object.setPrototypeOf(this, IdempotencyConflictError.prototype);
+    super(`idempotency key "${key}" was already used for ${scope} with a different request`, {
+      status: 422,
+      code: 'EIDEMPOTENCY_CONFLICT',
+      description: 'This Idempotency-Key was already used with a different request.',
+      scope,
+    });
     this.name = 'IdempotencyConflictError';
-    this.scope = scope;
     this.key = key;
   }
 }
 
-export class IdempotencyInProgressError extends Error {
-  code = 'EIDEMPOTENCY_IN_PROGRESS';
-  status = 409;
-  scope: string;
-  key: string;
+export class IdempotencyInProgressError extends IdempotencyError {
+  declare readonly status: 409;
+  declare readonly code: 'EIDEMPOTENCY_IN_PROGRESS';
+  readonly key: string;
 
   constructor(scope: string, key: string) {
-    super(`a request with idempotency key "${key}" is still in progress for ${scope}`);
-    Object.setPrototypeOf(this, IdempotencyInProgressError.prototype);
+    super(`a request with idempotency key "${key}" is still in progress for ${scope}`, {
+      status: 409,
+      code: 'EIDEMPOTENCY_IN_PROGRESS',
+      description: 'A request with this Idempotency-Key is still in progress. Try again later.',
+      scope,
+    });
     this.name = 'IdempotencyInProgressError';
-    this.scope = scope;
     this.key = key;
   }
+}
+
+const STATUS_BY_CODE: Record<IdempotencyErrorCode, number> = {
+  EIDEMPOTENCY_KEY_REQUIRED: 400,
+  EIDEMPOTENCY_CONFLICT: 422,
+  EIDEMPOTENCY_IN_PROGRESS: 409,
+};
+
+/**
+ * True for the errors `withIdempotency` throws. Besides `instanceof IdempotencyError` it accepts
+ * an error with the same `code`, `status` and a string `description`, so it also works when two
+ * copies of this package are installed (where `instanceof` fails).
+ */
+export function isIdempotencyError(e: unknown): e is IdempotencyError {
+  if (e instanceof IdempotencyError) return true;
+  if (!(e instanceof Error)) return false;
+  const { code, status, description } = e as Partial<IdempotencyError>;
+  return (
+    typeof code === 'string' &&
+    Object.prototype.hasOwnProperty.call(STATUS_BY_CODE, code) &&
+    STATUS_BY_CODE[code] === status &&
+    typeof description === 'string'
+  );
 }
 
 /* ---------- key and fingerprint ---------- */
