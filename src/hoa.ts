@@ -1,4 +1,6 @@
-import type { Action, ActionContext, AttemptEvent } from '@codeinkit/flows';
+import type { Action } from '@codeinkit/flows';
+import { abortReason, cloner, createAbortController, messageOf, now, onAbort, random, report, sleep } from './internal';
+import type { AbortSignalLike } from './internal';
 
 export type FallbackInfo = { action: string; message: string; code: string };
 
@@ -35,32 +37,6 @@ export function defineHoa<A extends Action>(fn: A, meta: HoaMeta): A {
   return fn;
 }
 
-/* ---------- helpers (duck-typed clock / random on the unsafe object) ---------- */
-
-const jsonClone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
-
-const cloner = (ctx: ActionContext | undefined): (<T>(v: T) => T) =>
-  ctx && typeof ctx.clone === 'function' ? (ctx.clone as <T>(v: T) => T) : jsonClone;
-
-function now(unsafe: any): number {
-  return unsafe && unsafe.clock && typeof unsafe.clock.now === 'function' ? unsafe.clock.now() : Date.now();
-}
-
-function random(unsafe: any): number {
-  return unsafe && typeof unsafe.random === 'function' ? unsafe.random() : Math.random();
-}
-
-function sleep(unsafe: any, ms: number): Promise<void> {
-  if (unsafe && unsafe.clock && typeof unsafe.clock.sleep === 'function') {
-    return Promise.resolve(unsafe.clock.sleep(ms));
-  }
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function report(ctx: ActionContext | undefined, ev: AttemptEvent): void {
-  if (ctx && typeof ctx.reportAttempt === 'function') ctx.reportAttempt(ev);
-}
-
 /* ---------- withRetry ---------- */
 
 export interface RetryOptions {
@@ -89,6 +65,10 @@ export function backoffDelay(
   return opts.jitter === false ? capped : rand() * capped;
 }
 
+/**
+ * Abort-aware: when `ctx.signal` is aborted no (further) attempt is made, and an abort during
+ * the backoff sleep ends the sleep and rejects with the abort reason.
+ */
 export function withRetry<D = any, R = any>(action: Action<D, R>, opts: RetryOptions): Action<D, R> {
   if (!opts || typeof opts.maxAttempts !== 'number' || !Number.isInteger(opts.maxAttempts) || opts.maxAttempts < 1 || opts.maxAttempts > 10) {
     throw new Error('withRetry: maxAttempts must be an integer between 1 and 10');
@@ -100,8 +80,10 @@ export function withRetry<D = any, R = any>(action: Action<D, R>, opts: RetryOpt
   const hoa: Action = async (data, unsafe, ctx) => {
     const clone = cloner(ctx);
     const snapshot = clone(data);
+    const signal = ctx && (ctx.signal as AbortSignalLike | undefined);
 
     for (let attempt = 1; ; attempt++) {
+      if (signal && signal.aborted) throw abortReason(signal);
       const start = now(unsafe);
       try {
         const result = await action(clone(snapshot), unsafe, ctx);
@@ -109,10 +91,11 @@ export function withRetry<D = any, R = any>(action: Action<D, R>, opts: RetryOpt
         return result;
       } catch (error) {
         report(ctx, { wrapper: 'withRetry', inner: action, attempt, outcome: 'error', error, durationMs: now(unsafe) - start });
-        if (attempt >= opts.maxAttempts || (opts.retryOn && !opts.retryOn(error, attempt))) {
+        // an aborted run is never retried, whatever retryOn says
+        if ((signal && signal.aborted) || attempt >= opts.maxAttempts || (opts.retryOn && !opts.retryOn(error, attempt))) {
           throw error;
         }
-        await sleep(unsafe, backoffDelay(attempt, opts, () => random(unsafe)));
+        await sleep(unsafe, backoffDelay(attempt, opts, () => random(unsafe)), signal);
       }
     }
   };
@@ -148,7 +131,7 @@ export function withFallback<D = any, R1 = any, R2 = any>(
         ...clone(snapshot),
         fallbackFrom: {
           action: primary.name,
-          message: String((error && error.message) ?? error),
+          message: messageOf(error),
           code: (error && error.code) ?? 'error',
         },
       };
@@ -183,8 +166,14 @@ export class ActionTimeoutError extends Error {
 }
 
 /**
- * Note: the inner promise is NOT cancelled on timeout, it keeps running in the background
- * (its late result or rejection is ignored). Cancellation (e.g. an abort signal) is out of scope.
+ * Rejects with `ActionTimeoutError` when the action takes longer than `ms`.
+ *
+ * Cancellation: the inner action gets a copy of `ctx` whose `signal` is a child signal. The child
+ * is aborted on timeout (reason: the `ActionTimeoutError`) and when the parent `ctx.signal` aborts
+ * (reason: the parent's reason), so an action that passes `ctx.signal` to `fetch` really stops.
+ * An action that ignores the signal keeps running in the background and its late result or
+ * rejection is ignored. Without a `ctx`, or on a runtime without `AbortController`, there is no
+ * child signal and `ctx` is passed on unchanged.
  */
 export function withTimeout<D = any, R = any>(action: Action<D, R>, opts: { ms: number }): Action<D, R> {
   if (!opts || typeof opts.ms !== 'number' || !(opts.ms > 0)) {
@@ -195,30 +184,53 @@ export function withTimeout<D = any, R = any>(action: Action<D, R>, opts: { ms: 
     const clone = cloner(ctx);
     const snapshot = clone(data);
     const start = now(unsafe);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const parent = ctx && (ctx.signal as AbortSignalLike | undefined);
 
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ActionTimeoutError(action.name, opts.ms)), opts.ms);
+    if (parent && parent.aborted) {
+      const error = abortReason(parent);
+      report(ctx, { wrapper: 'withTimeout', inner: action, attempt: 1, outcome: 'error', error, durationMs: now(unsafe) - start });
+      throw error;
+    }
+
+    const child = ctx ? createAbortController() : undefined;
+    const innerCtx = ctx && child ? { ...ctx, signal: child.signal } : ctx;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: (() => void) | undefined;
+    let timeoutError: ActionTimeoutError | undefined;
+
+    const interrupted = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timeoutError = new ActionTimeoutError(action.name, opts.ms);
+        if (child) child.abort(timeoutError);
+        reject(timeoutError);
+      }, opts.ms);
+      unlisten = onAbort(parent, () => {
+        const reason = abortReason(parent as AbortSignalLike);
+        if (child) child.abort(reason);
+        reject(reason);
+      });
     });
 
     let running: Promise<unknown>;
     try {
-      running = Promise.resolve(action(snapshot, unsafe, ctx));
+      running = Promise.resolve(action(snapshot, unsafe, innerCtx));
     } catch (e) {
       running = Promise.reject(e);
     }
-    running.catch(() => undefined); // avoid unhandled rejection after a timeout
+    running.catch(() => undefined); // avoid unhandled rejection after a timeout or an abort
 
     try {
-      const result = await Promise.race([running, timeout]);
+      const result = await Promise.race([running, interrupted]);
       report(ctx, { wrapper: 'withTimeout', inner: action, attempt: 1, outcome: 'success', durationMs: now(unsafe) - start });
       return result;
     } catch (error) {
-      const outcome = error instanceof ActionTimeoutError ? 'timeout' : 'error';
+      // only this wrapper's own timeout is a 'timeout'; an outer one arrives here as an abort reason
+      const outcome = timeoutError !== undefined && error === timeoutError ? 'timeout' : 'error';
       report(ctx, { wrapper: 'withTimeout', inner: action, attempt: 1, outcome, error, durationMs: now(unsafe) - start });
       throw error;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (unlisten) unlisten();
     }
   };
 
