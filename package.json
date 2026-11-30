@@ -1,6 +1,6 @@
 {
   "name": "@codeinkit/flows-hoa",
-  "version": "0.2.0-alpha.0",
+  "version": "0.2.0-alpha.1",
   "description": "Higher-Order Actions (retry, fallback, timeout with cancellation, guard, idempotency, compensation) for @codeinkit/flows v4",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
